@@ -19,7 +19,8 @@ type Outcome =
   | { kind: "chat_answer"; text: string }
   | { kind: "reminder"; text: string; at?: string }
   | { kind: "clarify"; question: string }
-  | { kind: "mini_app"; appInstanceId: string; title: string };
+  | { kind: "mini_app"; appInstanceId: string; title: string }
+  | { kind: "unsupported_capability"; missing: string; explanation: string };
 
 interface SpecPreview {
   spec: { title: string; icon: string; screens: { title: string }[] };
@@ -35,16 +36,40 @@ export function NeedInput({ autoFocus }: { autoFocus?: boolean }) {
   const [preview, setPreview] = useState<SpecPreview | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [improving, setImproving] = useState(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => () => { if (timerRef.current) clearInterval(timerRef.current); }, []);
 
+  async function improvePrompt() {
+    if (!text.trim() || improving) return;
+    setImproving(true);
+    try {
+      const result = await apiFetch<{ improved: string }>("/api/needs/improve", { method: "POST", body: JSON.stringify({ text }) });
+      setText(result.improved);
+    } catch {
+      // Non-critical — leave the draft as the user wrote it.
+    } finally {
+      setImproving(false);
+    }
+  }
+
   async function submit(value: string) {
     if (!value.trim() || loading) return;
+    return run(value, () => apiFetch<Outcome>("/api/needs", { method: "POST", body: JSON.stringify({ text: value }) }));
+  }
+
+  function surpriseMe() {
+    if (loading) return;
+    return run("🎲 Surprise me — build something random", () => apiFetch<Outcome>("/api/needs/surprise", { method: "POST" }));
+  }
+
+  async function run(promptLabel: string, call: () => Promise<Outcome>) {
     setLoading(true);
     setError(null);
     setOutcome(null);
     setPreview(null);
+    setText(promptLabel);
     setStage(0);
     setSeconds(0.4);
 
@@ -53,7 +78,7 @@ export function NeedInput({ autoFocus }: { autoFocus?: boolean }) {
     timerRef.current = clock;
 
     try {
-      const result = await apiFetch<Outcome>("/api/needs", { method: "POST", body: JSON.stringify({ text: value }) });
+      const result = await call();
       clearInterval(stageTimer);
 
       if (result.kind === "mini_app") {
@@ -133,6 +158,16 @@ export function NeedInput({ autoFocus }: { autoFocus?: boolean }) {
               <span>Open {preview.spec.title}</span>
               <Icon name="arrow_forward" size={20} />
             </button>
+            <button
+              onClick={() => {
+                setOutcome(null);
+                setPreview(null);
+                setText("");
+              }}
+              className="tap mt-space-sm flex h-10 w-full items-center justify-center font-label-md text-label-md font-semibold text-on-surface-variant"
+            >
+              Make something else
+            </button>
           </div>
         ) : null}
       </div>
@@ -157,9 +192,16 @@ export function NeedInput({ autoFocus }: { autoFocus?: boolean }) {
               }
             }}
           />
-          <div className="pointer-events-none absolute right-3 top-3 text-primary-container opacity-40">
-            <Icon name="auto_awesome" size={20} />
-          </div>
+          <button
+            type="button"
+            onClick={improvePrompt}
+            disabled={!text.trim() || improving}
+            aria-label="Improve prompt"
+            title="Improve prompt"
+            className="tap absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full text-primary-container transition-all hover:bg-surface-container-high disabled:opacity-40"
+          >
+            <Icon name="auto_awesome" size={20} filled={improving} className={improving ? "animate-pulse" : ""} />
+          </button>
         </div>
 
         <div className="flex items-center justify-between gap-space-xs pt-1">
@@ -193,7 +235,17 @@ export function NeedInput({ autoFocus }: { autoFocus?: boolean }) {
 
       {!outcome && !error ? (
         <div className="mt-space-md flex flex-col space-y-space-xs">
-          <span className="pl-1 font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant">Popular right now</span>
+          <div className="flex items-center justify-between pl-1">
+            <span className="font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant">Popular right now</span>
+            <button
+              type="button"
+              onClick={surpriseMe}
+              className="tap flex items-center gap-1 rounded-full bg-secondary-container px-3 py-1 font-label-sm text-label-sm font-semibold text-on-secondary-container transition-all hover:opacity-90 active:scale-95"
+            >
+              <span aria-hidden>🎲</span>
+              <span>Surprise me</span>
+            </button>
+          </div>
           <div className="no-scrollbar -mx-margin flex items-center gap-2 overflow-x-auto px-margin pb-1">
             {SUGGESTIONS.map((s) => (
               <button
@@ -224,6 +276,13 @@ export function NeedInput({ autoFocus }: { autoFocus?: boolean }) {
 
       {outcome?.kind === "clarify" ? (
         <div className="animate-in mt-space-md rounded-2xl bg-tertiary-fixed p-space-md font-body-sm text-body-sm text-on-tertiary-fixed-variant">{outcome.question}</div>
+      ) : null}
+
+      {outcome?.kind === "unsupported_capability" ? (
+        <div className="animate-in mt-space-md rounded-2xl bg-error-container p-space-md font-body-sm text-body-sm text-on-error-container">
+          <p className="font-semibold">I can&rsquo;t build {outcome.missing} yet.</p>
+          <p className="mt-1">{outcome.explanation}</p>
+        </div>
       ) : null}
     </div>
   );

@@ -5,10 +5,12 @@ import { canDo, labelFor } from "@needly/core";
 import { RecordForm } from "./RecordForm";
 import { BottomSheet } from "../../components/BottomSheet";
 import { Icon } from "../../components/Icon";
+import { useThemeColors } from "../../theme/ThemeContext";
 
 // Simplified calendar: a chronological agenda list, same simplification as
 // the web runtime (see ARCHITECTURE.md) — no month-grid widget.
-export function CalendarView({ screen, records, allRecords, fields, actions, role, onMutate }: ScreenComponentProps) {
+export function CalendarView({ appInstanceId, screen, records, allRecords, fields, actions, role, onMutate }: ScreenComponentProps) {
+  const colors = useThemeColors();
   const [adding, setAdding] = useState(false);
   const canAdd = canDo(actions, "add", role) || canDo(actions, "reserve", role);
   const dateField = fields.find((f) => f.type === "date")?.key ?? "date";
@@ -30,7 +32,7 @@ export function CalendarView({ screen, records, allRecords, fields, actions, rol
         sortedKeys.map((key) => (
           <View key={key}>
             <Text className="mb-1 px-1 text-xs font-semibold uppercase tracking-wide text-on-surface-variant">{formatDate(key)}</Text>
-            <View className="divide-y divide-black/5 rounded-2xl bg-surface-container-lowest">
+            <View className="divide-y divide-outline-variant/30 rounded-2xl bg-surface-container-lowest">
               {grouped.get(key)!.map((r) => (
                 <View key={r.id} className="px-4 py-3">
                   <Text className="font-medium text-on-surface">
@@ -46,12 +48,13 @@ export function CalendarView({ screen, records, allRecords, fields, actions, rol
 
       {canAdd ? (
         <Pressable onPress={() => setAdding(true)} className="absolute bottom-2 right-0 h-14 w-14 items-center justify-center rounded-full bg-primary shadow-lg">
-          <Icon name="add" size={26} color="#ffffff" />
+          <Icon name="add" size={26} color={colors["on-primary"]} />
         </Pressable>
       ) : null}
 
       <BottomSheet visible={adding} title={`Add ${screen.title.replace(/s$/, "")}`} onClose={() => setAdding(false)}>
         <RecordForm
+          appInstanceId={appInstanceId}
           fields={fields}
           submitLabel="Add"
           onCancel={() => setAdding(false)}

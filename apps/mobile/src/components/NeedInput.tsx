@@ -3,6 +3,7 @@ import { View, Text, TextInput, Pressable, ScrollView, ActivityIndicator } from 
 import { useNavigation } from "@react-navigation/native";
 import { apiFetch } from "../api/client";
 import { Icon } from "./Icon";
+import { useThemeColors } from "../theme/ThemeContext";
 
 const SUGGESTIONS = [
   { emoji: "🏝️", label: "Split a trip", prompt: "We're 8 friends traveling together and want to split all our expenses." },
@@ -18,21 +19,47 @@ type Outcome =
   | { kind: "chat_answer"; text: string }
   | { kind: "reminder"; text: string; at?: string }
   | { kind: "clarify"; question: string }
-  | { kind: "mini_app"; appInstanceId: string; title: string };
+  | { kind: "mini_app"; appInstanceId: string; title: string }
+  | { kind: "unsupported_capability"; missing: string; explanation: string };
 
 export function NeedInput({ autoFocus }: { autoFocus?: boolean }) {
   const navigation = useNavigation<any>();
+  const colors = useThemeColors();
   const [text, setText] = useState("");
   const [loading, setLoading] = useState(false);
   const [stage, setStage] = useState(0);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [improving, setImproving] = useState(false);
   const stageTimer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => () => { if (stageTimer.current) clearInterval(stageTimer.current); }, []);
 
+  async function improvePrompt() {
+    if (!text.trim() || improving) return;
+    setImproving(true);
+    try {
+      const result = await apiFetch<{ improved: string }>("/api/needs/improve", { method: "POST", body: JSON.stringify({ text }) });
+      setText(result.improved);
+    } catch {
+      // Non-critical — leave the draft as the user wrote it.
+    } finally {
+      setImproving(false);
+    }
+  }
+
   async function submit(value: string) {
     if (!value.trim() || loading) return;
+    return run(() => apiFetch<Outcome>("/api/needs", { method: "POST", body: JSON.stringify({ text: value }) }));
+  }
+
+  function surpriseMe() {
+    if (loading) return;
+    setText("🎲 Surprise me — build something random");
+    return run(() => apiFetch<Outcome>("/api/needs/surprise", { method: "POST" }));
+  }
+
+  async function run(call: () => Promise<Outcome>) {
     setLoading(true);
     setError(null);
     setOutcome(null);
@@ -40,7 +67,7 @@ export function NeedInput({ autoFocus }: { autoFocus?: boolean }) {
     stageTimer.current = setInterval(() => setStage((s) => Math.min(s + 1, STAGES.length - 1)), 480);
 
     try {
-      const result = await apiFetch<Outcome>("/api/needs", { method: "POST", body: JSON.stringify({ text: value }) });
+      const result = await call();
       if (result.kind === "mini_app") {
         navigation.navigate("AppRuntime", { appInstanceId: result.appInstanceId });
         return;
@@ -63,24 +90,28 @@ export function NeedInput({ autoFocus }: { autoFocus?: boolean }) {
             value={text}
             onChangeText={setText}
             placeholder="e.g. We're 8 friends traveling to Dahab and want to split all our expenses..."
-            placeholderTextColor="#94A3B8"
+            placeholderTextColor={colors.outline}
             multiline
             numberOfLines={3}
             className="rounded-2xl bg-surface-container-low p-4 text-base text-on-surface"
             style={{ minHeight: 88, textAlignVertical: "top" }}
           />
-          <View className="absolute right-3 top-3 opacity-40">
-            <Icon name="auto_awesome" size={20} color="#1d4ed8" />
-          </View>
+          <Pressable
+            onPress={improvePrompt}
+            disabled={!text.trim() || improving}
+            className="absolute right-2 top-2 h-8 w-8 items-center justify-center rounded-full disabled:opacity-40"
+          >
+            {improving ? <ActivityIndicator size="small" color={colors["primary-container"]} /> : <Icon name="auto_awesome" size={20} color={colors["primary-container"]} />}
+          </Pressable>
         </View>
 
         <View className="flex-row items-center justify-between pt-1">
           <View className="flex-row items-center gap-2">
             <View className="h-9 w-9 items-center justify-center rounded-full bg-surface-container">
-              <Icon name="mic" size={18} color="#1d4ed8" />
+              <Icon name="mic" size={18} color={colors["primary-container"]} />
             </View>
             <View className="h-9 w-9 items-center justify-center rounded-full bg-surface-container">
-              <Icon name="attach_file" size={18} color="#434655" />
+              <Icon name="attach_file" size={18} color={colors["on-surface-variant"]} />
             </View>
           </View>
           <Pressable
@@ -89,12 +120,12 @@ export function NeedInput({ autoFocus }: { autoFocus?: boolean }) {
             className="flex-row items-center gap-1.5 rounded-full bg-primary-container px-5 py-2.5 shadow-sm active:opacity-90 disabled:opacity-40"
           >
             {loading ? (
-              <ActivityIndicator color="#fff" size="small" />
+              <ActivityIndicator color={colors["on-primary"]} size="small" />
             ) : (
               <>
-                <Icon name="bolt" size={18} color="#ffffff" />
+                <Icon name="bolt" size={18} color={colors["on-primary"]} />
                 <Text className="font-semibold text-on-primary">Make</Text>
-                <Icon name="arrow_forward" size={18} color="#ffffff" />
+                <Icon name="arrow_forward" size={18} color={colors["on-primary"]} />
               </>
             )}
           </Pressable>
@@ -103,13 +134,26 @@ export function NeedInput({ autoFocus }: { autoFocus?: boolean }) {
 
       {loading ? (
         <View className="mt-3 flex-row items-center justify-center gap-2">
-          <ActivityIndicator size="small" color="#0037b0" />
+          <ActivityIndicator size="small" color={colors.primary} />
           <Text className="text-sm text-on-surface-variant">{STAGES[stage]}</Text>
         </View>
       ) : null}
 
       {!loading && !outcome && !error ? (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-4 -mx-1" contentContainerStyle={{ paddingHorizontal: 4, gap: 8 }}>
+        <View className="mt-4 flex-row items-center justify-between px-1">
+          <Text className="text-xs font-semibold uppercase tracking-wider text-on-surface-variant">Popular right now</Text>
+          <Pressable
+            onPress={surpriseMe}
+            className="flex-row items-center gap-1 rounded-full bg-secondary-container px-3 py-1 active:opacity-90"
+          >
+            <Text>🎲</Text>
+            <Text className="text-xs font-semibold text-on-secondary-container">Surprise me</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {!loading && !outcome && !error ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-2 -mx-1" contentContainerStyle={{ paddingHorizontal: 4, gap: 8 }}>
           {SUGGESTIONS.map((s) => (
             <Pressable
               key={s.label}
@@ -147,6 +191,13 @@ export function NeedInput({ autoFocus }: { autoFocus?: boolean }) {
       {outcome?.kind === "clarify" ? (
         <View className="mt-4 rounded-2xl bg-tertiary-fixed p-4">
           <Text className="text-sm text-on-tertiary-fixed-variant">{outcome.question}</Text>
+        </View>
+      ) : null}
+
+      {outcome?.kind === "unsupported_capability" ? (
+        <View className="mt-4 rounded-2xl bg-error-container p-4">
+          <Text className="text-sm font-semibold text-on-error-container">I can&rsquo;t build {outcome.missing} yet.</Text>
+          <Text className="mt-1 text-sm text-on-error-container">{outcome.explanation}</Text>
         </View>
       ) : null}
     </View>

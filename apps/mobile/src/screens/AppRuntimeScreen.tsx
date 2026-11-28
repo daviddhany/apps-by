@@ -12,26 +12,38 @@ import { AppHeader } from "../components/AppHeader";
 import { BottomSheet } from "../components/BottomSheet";
 import { Icon } from "../components/Icon";
 import { COMPONENT_REGISTRY } from "./runtime/registry";
+import { useThemeColors } from "../theme/ThemeContext";
 
 interface AppData {
   appInstanceId: string;
   spec: MiniAppSpecification;
   status: string;
+  visibility: string;
   role: string;
   data: RuntimeRecord[];
   computed: Record<string, unknown>;
   members: RuntimeMember[];
   joinCodes: { code: string; role: string }[];
+  pendingRequestCount: number;
 }
 
 const ICONS: Record<string, string> = { sparkles: "✨", trophy: "🏆", receipt: "🧾", car: "🚗", "check-square": "✅" };
 const POLL_MS = 4000;
+
+// Every entity name is namespaced "<toolDnaNamespace>.<entity>" (buildSpec.ts).
+// An action belongs to the active screen if it shares that namespace — not
+// necessarily the exact same entity, since e.g. Voting Board's "vote" action
+// (voting.vote) operates on a different entity than its screen (voting.poll).
+function namespaceOf(entity: string | undefined): string | undefined {
+  return entity?.split(".")[0];
+}
 
 export function AppRuntimeScreen() {
   const route = useRoute<any>();
   const navigation = useNavigation<any>();
   const { user } = useAuth();
   const insets = useSafeAreaInsets();
+  const colors = useThemeColors();
   const appInstanceId: string = route.params.appInstanceId;
 
   const [app, setApp] = useState<AppData | null>(null);
@@ -79,7 +91,7 @@ export function AppRuntimeScreen() {
   if (!app) {
     return (
       <View className="flex-1 items-center justify-center bg-surface">
-        <ActivityIndicator size="large" color="#0037b0" />
+        <ActivityIndicator size="large" color={colors.primary} />
       </View>
     );
   }
@@ -164,12 +176,17 @@ export function AppRuntimeScreen() {
             </View>
             <View className="flex-row items-center gap-1.5">
               <Pressable onPress={() => setShowShare(true)} className="flex-row items-center gap-1.5 rounded-full bg-surface-container px-3 py-2">
-                <Icon name="qr_code_2" size={18} color="#0037b0" />
+                <Icon name="qr_code_2" size={18} color={colors.primary} />
                 <Text className="text-sm font-medium text-on-surface">{app.joinCodes[0]?.code ?? "Share"}</Text>
+                {app.pendingRequestCount > 0 ? (
+                  <View className="h-4 min-w-4 items-center justify-center rounded-full bg-tertiary px-1">
+                    <Text className="text-[10px] font-bold text-on-tertiary">{app.pendingRequestCount}</Text>
+                  </View>
+                ) : null}
               </Pressable>
               {app.role === "owner" || app.role === "admin" ? (
                 <Pressable onPress={() => setShowMenu(true)} className="h-9 w-9 items-center justify-center rounded-full bg-surface-container">
-                  <Icon name="more_vert" size={18} color="#111c2d" />
+                  <Icon name="more_vert" size={18} color={colors["on-surface"]} />
                 </Pressable>
               ) : null}
             </View>
@@ -203,12 +220,13 @@ export function AppRuntimeScreen() {
 
         {ActiveComponent && activeScreen ? (
           <ActiveComponent
+            appInstanceId={appInstanceId}
             spec={app.spec}
             screen={activeScreen}
             records={records}
             allRecords={app.data}
             fields={app.spec.fields[activeScreen.entity ?? ""] ?? []}
-            actions={app.spec.actions.filter((a) => !a.entity || a.entity === activeScreen.entity)}
+            actions={app.spec.actions.filter((a) => !a.entity || namespaceOf(a.entity) === namespaceOf(activeScreen.entity))}
             computed={app.computed}
             role={app.role}
             members={app.members}
@@ -224,7 +242,7 @@ export function AppRuntimeScreen() {
         style={{ bottom: insets.bottom + 88 }}
         className="absolute right-4 flex-row items-center gap-2 rounded-full bg-inverse-surface px-4 py-3 shadow-lg active:opacity-90"
       >
-        <Icon name="auto_awesome" size={20} color="#89f5e7" />
+        <Icon name="auto_awesome" size={20} color={colors["on-secondary"]} />
         <Text className="font-bold tracking-tight text-inverse-on-surface">Modify</Text>
       </Pressable>
 
@@ -232,12 +250,12 @@ export function AppRuntimeScreen() {
         <View className="gap-2">
           {app.status === "archived" ? (
             <Pressable onPress={() => setArchived(false)} className="flex-row items-center gap-3 rounded-2xl bg-surface-container-low px-4 py-3">
-              <Icon name="unarchive" size={20} color="#0037b0" />
+              <Icon name="unarchive" size={20} color={colors.primary} />
               <Text className="text-base font-medium text-on-surface">Restore app</Text>
             </Pressable>
           ) : (
             <Pressable onPress={() => setArchived(true)} className="flex-row items-center gap-3 rounded-2xl bg-surface-container-low px-4 py-3">
-              <Icon name="archive" size={20} color="#434655" />
+              <Icon name="archive" size={20} color={colors["on-surface-variant"]} />
               <View>
                 <Text className="text-base font-medium text-on-surface">Archive app</Text>
                 <Text className="text-xs text-on-surface-variant">Hides it without losing any data. Reversible.</Text>
@@ -246,7 +264,7 @@ export function AppRuntimeScreen() {
           )}
           {app.role === "owner" ? (
             <Pressable onPress={confirmDeleteApp} className="flex-row items-center gap-3 rounded-2xl bg-error-container px-4 py-3">
-              <Icon name="delete_forever" size={20} color="#93000A" />
+              <Icon name="delete_forever" size={20} color={colors["on-error-container"]} />
               <View>
                 <Text className="text-base font-medium text-on-error-container">Delete permanently</Text>
                 <Text className="text-xs text-on-error-container/80">Deletes all data for every member. Can&rsquo;t be undone.</Text>
@@ -257,7 +275,14 @@ export function AppRuntimeScreen() {
       </BottomSheet>
 
       <BottomSheet visible={showShare} title="Share this app" onClose={() => setShowShare(false)}>
-        <ShareSheet appInstanceId={appInstanceId} title={app.spec.title} joinCodes={app.joinCodes} onRefresh={load} />
+        <ShareSheet
+          appInstanceId={appInstanceId}
+          title={app.spec.title}
+          joinCodes={app.joinCodes}
+          visibility={app.visibility}
+          canManage={app.role === "owner" || app.role === "admin"}
+          onRefresh={load}
+        />
       </BottomSheet>
 
       <BottomSheet visible={showCommand} title="Tell the app what to do" onClose={() => setShowCommand(false)}>
@@ -277,38 +302,82 @@ function ShareSheet({
   appInstanceId,
   title,
   joinCodes,
+  visibility,
+  canManage,
   onRefresh,
 }: {
   appInstanceId: string;
   title: string;
   joinCodes: { code: string; role: string }[];
+  visibility: string;
+  canManage: boolean;
   onRefresh: () => void;
 }) {
+  const colors = useThemeColors();
   const [creating, setCreating] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [settingVisibility, setSettingVisibility] = useState(false);
   const code = joinCodes[0]?.code;
   const link = code ? `${getApiBaseUrl()}/join?code=${code}` : "";
   const qrSrc = link ? `https://api.qrserver.com/v1/create-qr-code/?size=200x200&margin=8&data=${encodeURIComponent(link)}` : "";
 
+  async function setVisibility(next: "public" | "private") {
+    setSettingVisibility(true);
+    try {
+      await apiFetch(`/api/apps/${appInstanceId}`, { method: "PATCH", body: JSON.stringify({ visibility: next }) });
+      onRefresh();
+    } finally {
+      setSettingVisibility(false);
+    }
+  }
+
+  const visibilityToggle = canManage ? (
+    <View className="flex-row items-center justify-between rounded-2xl bg-surface-container-low p-3">
+      <View className="flex-1 flex-row items-center gap-2">
+        <Icon name={visibility === "private" ? "lock" : "public"} size={18} color={colors["on-surface-variant"]} />
+        <View className="flex-1">
+          <Text className="text-sm font-semibold text-on-surface">{visibility === "private" ? "Private" : "Public"}</Text>
+          <Text className="text-xs text-on-surface-variant">
+            {visibility === "private" ? "New joiners need your approval" : "Anyone with the code joins instantly"}
+          </Text>
+        </View>
+      </View>
+      <Pressable
+        disabled={settingVisibility}
+        onPress={() => setVisibility(visibility === "private" ? "public" : "private")}
+        className={`rounded-full px-3 py-1.5 ${visibility === "private" ? "bg-primary" : "bg-surface-container-high"}`}
+      >
+        <Text className={`text-xs font-semibold ${visibility === "private" ? "text-on-primary" : "text-on-surface"}`}>
+          Make {visibility === "private" ? "public" : "private"}
+        </Text>
+      </Pressable>
+    </View>
+  ) : null;
+
   if (!code) {
     return (
-      <Pressable
-        disabled={creating}
-        onPress={async () => {
-          setCreating(true);
-          await apiFetch(`/api/apps/${appInstanceId}/join-code`, { method: "POST" });
-          setCreating(false);
-          onRefresh();
-        }}
-        className="items-center rounded-full bg-primary py-3"
-      >
-        {creating ? <ActivityIndicator color="#fff" /> : <Text className="font-semibold text-on-primary">Create a join code</Text>}
-      </Pressable>
+      <View className="gap-4">
+        {visibilityToggle}
+        <Pressable
+          disabled={creating}
+          onPress={async () => {
+            setCreating(true);
+            await apiFetch(`/api/apps/${appInstanceId}/join-code`, { method: "POST" });
+            setCreating(false);
+            onRefresh();
+          }}
+          className="items-center rounded-full bg-primary py-3"
+        >
+          {creating ? <ActivityIndicator color={colors["on-primary"]} /> : <Text className="font-semibold text-on-primary">Create a join code</Text>}
+        </Pressable>
+      </View>
     );
   }
 
   return (
     <View className="gap-4">
+      {visibilityToggle}
+      {canManage && visibility === "private" ? <JoinRequestsPanel appInstanceId={appInstanceId} onRefresh={onRefresh} /> : null}
       <Text className="text-sm text-on-surface-variant">Give friends instant access to {title} — no account required to join.</Text>
 
       <View className="items-center rounded-2xl bg-surface-container-low p-4">
@@ -324,7 +393,7 @@ function ShareSheet({
           }}
           className="mt-3 flex-row items-center gap-1.5 rounded-full bg-surface-container-high px-4 py-1.5"
         >
-          <Icon name={copied ? "check" : "content_copy"} size={16} color="#111c2d" />
+          <Icon name={copied ? "check" : "content_copy"} size={16} color={colors["on-surface"]} />
           <Text className="text-sm font-medium text-on-surface">{copied ? "Copied!" : "Copy invite link"}</Text>
         </Pressable>
       </View>
@@ -338,14 +407,14 @@ function ShareSheet({
 
       <View className="flex-row gap-2">
         <Pressable
-          onPress={() => Linking.openURL(`https://wa.me/?text=${encodeURIComponent(`Join ${title} on Needly: ${link}`)}`)}
+          onPress={() => Linking.openURL(`https://wa.me/?text=${encodeURIComponent(`Join ${title} on Apps By: ${link}`)}`)}
           className="flex-1 flex-row items-center justify-center gap-1.5 rounded-2xl bg-surface-container-low py-2.5"
         >
           <Icon name="chat" size={18} color="#25D366" />
           <Text className="text-sm font-semibold text-on-surface">WhatsApp</Text>
         </Pressable>
         <Pressable
-          onPress={() => Linking.openURL(`https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(`Join ${title} on Needly`)}`)}
+          onPress={() => Linking.openURL(`https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(`Join ${title} on Apps By`)}`)}
           className="flex-1 flex-row items-center justify-center gap-1.5 rounded-2xl bg-surface-container-low py-2.5"
         >
           <Icon name="send" size={18} color="#0088CC" />
@@ -357,6 +426,7 @@ function ShareSheet({
 }
 
 function CommandSheet({ appInstanceId, onDone }: { appInstanceId: string; onDone: () => void }) {
+  const colors = useThemeColors();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -395,7 +465,7 @@ function CommandSheet({ appInstanceId, onDone }: { appInstanceId: string; onDone
         value={text}
         onChangeText={setText}
         placeholder="Describe the change you want…"
-        placeholderTextColor="#94A3B8"
+        placeholderTextColor={colors.outline}
         multiline
         numberOfLines={3}
         className="rounded-2xl bg-surface-container-low px-4 py-3 text-base text-on-surface"
@@ -403,8 +473,67 @@ function CommandSheet({ appInstanceId, onDone }: { appInstanceId: string; onDone
       />
       {feedback ? <Text className="text-sm text-tertiary">{feedback}</Text> : null}
       <Pressable onPress={submit} disabled={busy || !text.trim()} className="items-center rounded-full bg-primary py-3 disabled:opacity-50">
-        {busy ? <ActivityIndicator color="#fff" /> : <Text className="font-semibold text-on-primary">Do it</Text>}
+        {busy ? <ActivityIndicator color={colors["on-primary"]} /> : <Text className="font-semibold text-on-primary">Do it</Text>}
       </Pressable>
+    </View>
+  );
+}
+
+interface JoinRequestItem {
+  id: string;
+  name: string;
+  role: string;
+  createdAt: string;
+}
+
+function JoinRequestsPanel({ appInstanceId, onRefresh }: { appInstanceId: string; onRefresh: () => void }) {
+  const colors = useThemeColors();
+  const [requests, setRequests] = useState<JoinRequestItem[] | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    apiFetch<{ requests: JoinRequestItem[] }>(`/api/apps/${appInstanceId}/join-requests`)
+      .then((r) => setRequests(r.requests))
+      .catch(() => setRequests([]));
+  }, [appInstanceId]);
+
+  async function respond(id: string, action: "approve" | "reject") {
+    setBusyId(id);
+    try {
+      await apiFetch(`/api/apps/${appInstanceId}/join-requests/${id}`, { method: "POST", body: JSON.stringify({ action }) });
+      setRequests((prev) => prev?.filter((r) => r.id !== id) ?? null);
+      onRefresh();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  if (!requests || requests.length === 0) return null;
+
+  return (
+    <View className="gap-2 rounded-2xl bg-surface-container-low p-3">
+      <Text className="text-xs font-semibold uppercase tracking-widest text-on-surface-variant">{requests.length} waiting for approval</Text>
+      {requests.map((r) => (
+        <View key={r.id} className="flex-row items-center justify-between gap-2 rounded-xl bg-surface-container-lowest px-3 py-2">
+          <Text className="text-sm font-medium text-on-surface">{r.name}</Text>
+          <View className="flex-row items-center gap-1.5">
+            <Pressable
+              disabled={busyId === r.id}
+              onPress={() => respond(r.id, "reject")}
+              className="h-8 w-8 items-center justify-center rounded-full bg-error-container"
+            >
+              <Icon name="close" size={16} color={colors["on-error-container"]} />
+            </Pressable>
+            <Pressable
+              disabled={busyId === r.id}
+              onPress={() => respond(r.id, "approve")}
+              className="h-8 w-8 items-center justify-center rounded-full bg-secondary-container"
+            >
+              <Icon name="check" size={16} color={colors["on-secondary-container"]} />
+            </Pressable>
+          </View>
+        </View>
+      ))}
     </View>
   );
 }

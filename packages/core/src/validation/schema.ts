@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { validateExpression } from "../primitives/expression";
 
 export const FieldTypeSchema = z.enum([
   "text",
@@ -43,6 +44,11 @@ export const ComponentKeySchema = z.enum([
   "gallery",
   "dashboard",
   "member_list",
+  "meeting_scheduler",
+  "trivia_quiz",
+  "daily_journal",
+  "poll",
+  "standings",
 ]);
 
 export const ScreenDefSchema = z.object({
@@ -52,6 +58,7 @@ export const ScreenDefSchema = z.object({
   component: ComponentKeySchema,
   entity: z.string().optional(),
   config: z.record(z.unknown()).optional(),
+  binding: z.record(z.string()).optional(),
 });
 
 export const ActionNameSchema = z.enum([
@@ -84,13 +91,18 @@ export const ActionNameSchema = z.enum([
 
 export const RoleSchema = z.enum(["owner", "admin", "editor", "participant", "viewer"]);
 
+export const ActionVerbSchema = z.enum(["create_record", "update_record", "delete_record"]);
+
 export const ActionDefSchema = z.object({
   name: ActionNameSchema,
   entity: z.string().optional(),
   label: z.string(),
   destructive: z.boolean().optional(),
   allowedRoles: z.array(RoleSchema),
-  payloadSchemaKey: z.string(),
+  payloadSchemaKey: z.string().optional(),
+  verb: ActionVerbSchema.optional(),
+  guard: z.string().optional(),
+  effects: z.record(z.string()).optional(),
 });
 
 export const RuleDefSchema = z.object({
@@ -112,23 +124,54 @@ export const ComputedDefSchema = z.object({
   key: z.string(),
   label: z.string(),
   dependsOn: z.array(z.string()),
+  formula: z.string().optional(),
 });
 
-export const MiniAppSpecificationSchema = z.object({
-  version: z.number().int().nonnegative(),
-  toolDnaSlug: z.array(z.string().min(1)).min(1),
-  title: z.string().min(1).max(80),
-  icon: z.string().min(1),
-  entities: z.array(z.string()),
-  fields: z.record(z.array(FieldDefSchema)),
-  screens: z.array(ScreenDefSchema).min(1),
-  features: z.array(z.string()),
-  settings: z.record(z.unknown()),
-  rules: z.array(RuleDefSchema),
-  roles: z.array(RoleDefSchema),
-  actions: z.array(ActionDefSchema),
-  computed: z.array(ComputedDefSchema),
-});
+export const MiniAppSpecificationSchema = z
+  .object({
+    version: z.number().int().nonnegative(),
+    toolDnaSlug: z.array(z.string().min(1)).min(1),
+    title: z.string().min(1).max(80),
+    icon: z.string().min(1),
+    entities: z.array(z.string()),
+    fields: z.record(z.array(FieldDefSchema)),
+    screens: z.array(ScreenDefSchema).min(1),
+    features: z.array(z.string()),
+    settings: z.record(z.unknown()),
+    rules: z.array(RuleDefSchema),
+    roles: z.array(RoleDefSchema),
+    actions: z.array(ActionDefSchema),
+    computed: z.array(ComputedDefSchema),
+  })
+  .superRefine((spec, ctx) => {
+    // Generic primitive path: every formula/guard/effect string is parsed
+    // and checked against this spec's own collections/fields BEFORE the
+    // spec is ever accepted — a bad formula fails validation here, it never
+    // reaches the database or gets a chance to run. See
+    // primitives/expression.ts's validateExpression for the actual rules.
+    const collections: Record<string, Set<string>> = {};
+    for (const entity of spec.entities) {
+      collections[entity] = new Set((spec.fields[entity] ?? []).map((f) => f.key));
+    }
+
+    function report(path: (string | number)[], formula: string, allowNonDeterministic = false) {
+      for (const message of validateExpression(formula, { collections, allowNonDeterministic })) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path, message });
+      }
+    }
+
+    spec.actions.forEach((action, i) => {
+      if (action.guard) report(["actions", i, "guard"], action.guard);
+      // Only `effects` (evaluated once, at write time) may use the
+      // non-deterministic sampling functions — see expression.ts.
+      for (const [field, formula] of Object.entries(action.effects ?? {})) {
+        report(["actions", i, "effects", field], formula, true);
+      }
+    });
+    spec.computed.forEach((c, i) => {
+      if (c.formula) report(["computed", i, "formula"], c.formula);
+    });
+  });
 
 export const StructuredMutationSchema = z.object({
   action: ActionNameSchema,
@@ -181,6 +224,11 @@ export const ActionPayloadSchemas = {
   "checklist.complete": z.object({ itemId: z.string(), done: z.boolean() }),
   "voting.vote": z.object({ pollId: z.string(), optionId: z.string() }),
   "voting.close": z.object({ pollId: z.string() }),
+  "meeting.vote": z.object({ meetingId: z.string(), optionId: z.string() }),
+  "meeting.close": z.object({ meetingId: z.string() }),
+  "quiz.answer": z.object({ questionId: z.string(), optionText: z.string() }),
+  "quiz.close": z.object({ quizId: z.string() }),
+  "journal.answer": z.object({ date: z.string(), question: z.string(), answer: z.string().min(1).max(280) }),
   "savings.contribute": z.object({ participantId: z.string(), amount: z.number().positive() }),
   "habit.checkin": z.object({ participantId: z.string(), date: z.string(), done: z.boolean() }),
   "reservation.reserve": z.object({ resourceId: z.string(), participantId: z.string(), start: z.string(), end: z.string() }),

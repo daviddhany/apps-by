@@ -6,16 +6,20 @@ import { RegisterScreen } from "../screens/RegisterScreen";
 import { MainTabs } from "./MainTabs";
 import { AppRuntimeScreen } from "../screens/AppRuntimeScreen";
 import { JoinScreen } from "../screens/JoinScreen";
+import { FriendsScreen } from "../screens/FriendsScreen";
+import { AccountSettingsScreen } from "../screens/AccountSettingsScreen";
+import { useThemeColors } from "../theme/ThemeContext";
 
 const Stack = createNativeStackNavigator();
 
 export function RootNavigator() {
   const { user, loading } = useAuth();
+  const colors = useThemeColors();
 
   if (loading) {
     return (
       <View className="flex-1 items-center justify-center bg-surface">
-        <ActivityIndicator size="large" color="#0037b0" />
+        <ActivityIndicator size="large" color={colors.primary} />
       </View>
     );
   }
@@ -27,6 +31,8 @@ export function RootNavigator() {
           <Stack.Screen name="Main" component={MainTabs} />
           <Stack.Screen name="AppRuntime" component={AppRuntimeScreen} />
           <Stack.Screen name="Join" component={JoinScreen} />
+          <Stack.Screen name="Friends" component={FriendsScreen} />
+          <Stack.Screen name="AccountSettings" component={AccountSettingsScreen} />
         </>
       ) : (
         <>

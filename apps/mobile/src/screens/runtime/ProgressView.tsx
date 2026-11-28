@@ -5,8 +5,10 @@ import { canDo, labelFor } from "@needly/core";
 import { RecordForm } from "./RecordForm";
 import { BottomSheet } from "../../components/BottomSheet";
 import { Icon } from "../../components/Icon";
+import { useThemeColors } from "../../theme/ThemeContext";
 
-export function ProgressView({ screen, records, allRecords, fields, actions, spec, role, computed, onMutate }: ScreenComponentProps) {
+export function ProgressView({ appInstanceId, screen, records, allRecords, fields, actions, spec, role, computed, onMutate }: ScreenComponentProps) {
+  const colors = useThemeColors();
   const [adding, setAdding] = useState(false);
   const canAdd = canDo(actions, "add", role);
   const goal = Number(spec.settings.goalAmount ?? 0);
@@ -21,12 +23,12 @@ export function ProgressView({ screen, records, allRecords, fields, actions, spe
         <Text className="mt-1 text-2xl font-bold text-on-surface">
           ${total.toFixed(2)} <Text className="text-base text-on-surface-variant">/ ${goal.toFixed(2)}</Text>
         </Text>
-        <View className="mt-3 h-3 w-full overflow-hidden rounded-full bg-black/5">
+        <View className="mt-3 h-3 w-full overflow-hidden rounded-full bg-surface-container-high">
           <View className="h-full rounded-full bg-primary" style={{ width: `${pct}%` }} />
         </View>
       </View>
 
-      <View className="divide-y divide-black/5 rounded-2xl bg-surface-container-lowest">
+      <View className="divide-y divide-outline-variant/30 rounded-2xl bg-surface-container-lowest">
         {records
           .slice()
           .reverse()
@@ -41,12 +43,13 @@ export function ProgressView({ screen, records, allRecords, fields, actions, spe
 
       {canAdd ? (
         <Pressable onPress={() => setAdding(true)} className="absolute bottom-2 right-0 h-14 w-14 items-center justify-center rounded-full bg-primary shadow-lg">
-          <Icon name="add" size={26} color="#ffffff" />
+          <Icon name="add" size={26} color={colors["on-primary"]} />
         </Pressable>
       ) : null}
 
       <BottomSheet visible={adding} title="Add contribution" onClose={() => setAdding(false)}>
         <RecordForm
+          appInstanceId={appInstanceId}
           fields={fields}
           submitLabel="Add"
           onCancel={() => setAdding(false)}

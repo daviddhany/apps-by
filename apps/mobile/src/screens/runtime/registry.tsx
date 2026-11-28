@@ -9,6 +9,9 @@ import { LeaderboardView } from "./LeaderboardView";
 import { VotingView } from "./VotingView";
 import { ProgressView } from "./ProgressView";
 import { CalendarView } from "./CalendarView";
+import { MeetingSchedulerView } from "./MeetingSchedulerView";
+import { TriviaQuizView } from "./TriviaQuizView";
+import { DailyJournalView } from "./DailyJournalView";
 
 /** Mirrors apps/web/src/components/runtime/registry.ts — same fixed set of
  * component keys a MiniAppSpecification can reference, rendered here as real
@@ -31,4 +34,12 @@ export const COMPONENT_REGISTRY: Record<ComponentKey, ComponentType<ScreenCompon
   gallery: GenericRecordsView,
   dashboard: DashboardView,
   member_list: MemberListView,
+  meeting_scheduler: MeetingSchedulerView,
+  trivia_quiz: TriviaQuizView,
+  daily_journal: DailyJournalView,
+  // Web-only for now (see /root/.claude/plans/linked-drifting-popcorn.md) —
+  // GenericRecordsView is a reasonable fallback rendering until a native
+  // PollView/StandingsView lands, rather than leaving these keys unmapped.
+  poll: GenericRecordsView,
+  standings: GenericRecordsView,
 };

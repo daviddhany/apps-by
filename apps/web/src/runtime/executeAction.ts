@@ -1,10 +1,11 @@
 import { db } from "@/server/db";
 import { publish } from "@/server/realtime";
 import { ActionPayloadSchemas } from "@needly/core";
-import type { MiniAppSpecification, Role, StructuredMutation } from "@needly/core";
+import type { ActionDef, MiniAppSpecification, Role, StructuredMutation } from "@needly/core";
 import { resolvePersonRef, resolveManyPersonRefs, findByLabel } from "./resolve";
 import { advanceBracket, generateBracket } from "@needly/core";
 import { checkActionAllowed, PermissionError } from "@needly/core";
+import { planGenericAction, ActionEngineError, type GenericActionRuntimeRecord } from "@needly/core";
 
 export class ActionError extends Error {
   status: number;
@@ -36,7 +37,9 @@ export async function executeAction({ appInstanceId, actorId, actorRole, spec, m
     throw err;
   }
 
-  const result = await runExecutor(appInstanceId, actorId, actionDef.payloadSchemaKey, mutation);
+  const result = actionDef.verb
+    ? await runGenericExecutor(appInstanceId, actorId, actorRole, actionDef, mutation, spec)
+    : await runExecutor(appInstanceId, actorId, actionDef.payloadSchemaKey!, mutation);
 
   await db.auditLog.create({
     data: {
@@ -51,6 +54,36 @@ export async function executeAction({ appInstanceId, actorId, actorRole, spec, m
   publish(appInstanceId, { type: "data.changed", entityType: mutation.entity, payload: result, at: new Date().toISOString() });
 
   return result;
+}
+
+/**
+ * Generic primitive path: any ActionDef carrying a `verb` (see
+ * types/index.ts) is planned by the shared, DB-agnostic planGenericAction()
+ * and executed here — no per-concept switch-case needed. This is what lets
+ * a schema built entirely from primitives (no hand-written Tool DNA) still
+ * get real, allowlisted mutations.
+ */
+async function runGenericExecutor(appInstanceId: string, actorId: string, actorRole: Role, actionDef: ActionDef, mutation: StructuredMutation, spec: MiniAppSpecification) {
+  const rows = await db.appData.findMany({ where: { appInstanceId } });
+  const allRecords: GenericActionRuntimeRecord[] = rows.map((r) => ({ id: r.id, entityType: r.entityType, data: JSON.parse(r.data) }));
+
+  try {
+    const plan = planGenericAction(actionDef, { actorId, actorRole, payload: mutation.payload, allRecords, knownCollections: spec.entities });
+    switch (plan.op) {
+      case "create":
+        return await db.appData.create({ data: { appInstanceId, entityType: plan.collection, data: JSON.stringify(plan.data), createdById: actorId } });
+      case "update": {
+        const existing = await db.appData.findFirstOrThrow({ where: { id: plan.recordId, appInstanceId } });
+        const merged = { ...JSON.parse(existing.data), ...plan.data };
+        return await db.appData.update({ where: { id: plan.recordId }, data: { data: JSON.stringify(merged) } });
+      }
+      case "delete":
+        return await db.appData.delete({ where: { id: plan.recordId } });
+    }
+  } catch (err) {
+    if (err instanceof ActionEngineError) throw new ActionError(err.message, err.status);
+    throw err;
+  }
 }
 
 async function runExecutor(appInstanceId: string, actorId: string, schemaKey: string, mutation: StructuredMutation) {
@@ -166,6 +199,75 @@ async function runExecutor(appInstanceId: string, actorId: string, schemaKey: st
       const poll = await db.appData.findFirstOrThrow({ where: { id: payload.pollId, appInstanceId } });
       const merged = { ...JSON.parse(poll.data), status: "closed" };
       return db.appData.update({ where: { id: payload.pollId }, data: { data: JSON.stringify(merged) } });
+    }
+    case "meeting.vote": {
+      let raw = mutation.payload as { meetingId: string; optionId: string; optionLabel?: string };
+      let meetingId = raw.meetingId;
+      if (meetingId === "__open_meeting__") {
+        const openMeeting = (await db.appData.findMany({ where: { appInstanceId, entityType: "meeting.meeting" } })).find(
+          (m) => JSON.parse(m.data).status !== "scheduled"
+        );
+        if (!openMeeting) throw new ActionError("No open meeting to mark availability for", 404);
+        meetingId = openMeeting.id;
+      }
+      let optionId = raw.optionId;
+      if (optionId === "__resolve_by_label__" && raw.optionLabel) {
+        const meeting = await db.appData.findFirstOrThrow({ where: { id: meetingId, appInstanceId } });
+        const options: string[] = JSON.parse(meeting.data).options ?? [];
+        const found = options.find((o) => o.toLowerCase().includes(raw.optionLabel!.toLowerCase()));
+        if (!found) throw new ActionError(`No proposed time matching "${raw.optionLabel}"`, 404);
+        optionId = found;
+      }
+      const payload = ActionPayloadSchemas["meeting.vote"].parse({ meetingId, optionId });
+      return db.appData.create({ data: { appInstanceId, entityType: "meeting.availability", data: JSON.stringify({ ...payload, memberId: actorId }), createdById: actorId } });
+    }
+    case "meeting.close": {
+      const raw = mutation.payload as { meetingId: string };
+      const payload = ActionPayloadSchemas["meeting.close"].parse(raw);
+      const meeting = await db.appData.findFirstOrThrow({ where: { id: payload.meetingId, appInstanceId } });
+      const merged = { ...JSON.parse(meeting.data), status: "scheduled" };
+      return db.appData.update({ where: { id: payload.meetingId }, data: { data: JSON.stringify(merged) } });
+    }
+    case "quiz.answer": {
+      let raw = mutation.payload as { questionId: string; optionText: string };
+      const question = await db.appData.findFirstOrThrow({ where: { id: raw.questionId, appInstanceId, entityType: "quiz.question" } });
+      const questionData = JSON.parse(question.data) as { quizId: string; options: string[]; correctOption: string; points?: number };
+
+      const quiz = await db.appData.findFirstOrThrow({ where: { id: questionData.quizId, appInstanceId, entityType: "quiz.quiz" } });
+      if (JSON.parse(quiz.data).status === "closed") throw new ActionError("This quiz is closed", 400);
+
+      const already = await db.appData.findMany({ where: { appInstanceId, entityType: "quiz.answer" } });
+      const duplicate = already.find((a) => {
+        const d = JSON.parse(a.data) as { questionId: string; playerId: string };
+        return d.questionId === raw.questionId && d.playerId === actorId;
+      });
+      if (duplicate) throw new ActionError("You already answered this question", 409);
+
+      const payload = ActionPayloadSchemas["quiz.answer"].parse(raw);
+      const correctIndex = Number(questionData.correctOption) - 1;
+      const correct = payload.optionText === questionData.options[correctIndex];
+      const points = correct ? (questionData.points ?? 10) : 0;
+      return db.appData.create({
+        data: { appInstanceId, entityType: "quiz.answer", data: JSON.stringify({ ...payload, playerId: actorId, correct, points }), createdById: actorId },
+      });
+    }
+    case "quiz.close": {
+      const raw = mutation.payload as { quizId: string };
+      const payload = ActionPayloadSchemas["quiz.close"].parse(raw);
+      const quiz = await db.appData.findFirstOrThrow({ where: { id: payload.quizId, appInstanceId } });
+      const merged = { ...JSON.parse(quiz.data), status: "closed" };
+      return db.appData.update({ where: { id: payload.quizId }, data: { data: JSON.stringify(merged) } });
+    }
+    case "journal.answer": {
+      const raw = mutation.payload as { date: string; question: string; answer: string };
+      const payload = ActionPayloadSchemas["journal.answer"].parse(raw);
+      const existing = await db.appData.findMany({ where: { appInstanceId, entityType: "journal.entry" } });
+      const duplicate = existing.find((e) => {
+        const d = JSON.parse(e.data) as { authorId: string; date: string };
+        return d.authorId === actorId && d.date === payload.date;
+      });
+      if (duplicate) throw new ActionError("You've already answered today's question", 409);
+      return db.appData.create({ data: { appInstanceId, entityType: "journal.entry", data: JSON.stringify({ ...payload, authorId: actorId }), createdById: actorId } });
     }
     case "savings.contribute": {
       const raw = mutation.payload as { participantId: string; amount: number };

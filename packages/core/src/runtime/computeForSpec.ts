@@ -1,5 +1,6 @@
 import type { MiniAppSpecification } from "../types";
 import { computeBalances, computeStandings, tallyVotes, computeStreak, type Participant, type Expense, type Match } from "./compute";
+import { evaluateComputedFormula } from "../primitives/computeEngine";
 
 export interface AppDataRecord {
   id: string;
@@ -17,6 +18,14 @@ export function computeForSpec(spec: MiniAppSpecification, records: AppDataRecor
   const out: Record<string, unknown> = {};
 
   for (const c of spec.computed) {
+    // Generic primitive path: a formula-carrying computed entry is evaluated
+    // by the shared expression engine instead of a hardcoded case below —
+    // this is what lets a schema built entirely from primitives (no
+    // per-concept code) still get a derived value like a tally or a sum.
+    if (c.formula) {
+      out[c.key] = evaluateComputedFormula(c.formula, records, spec.entities);
+      continue;
+    }
     switch (c.key) {
       case "expense.balances": {
         const participants = byType(records, "expense.participant").map((r) => ({ id: r.id, ...r.data })) as Participant[];
@@ -32,6 +41,34 @@ export function computeForSpec(spec: MiniAppSpecification, records: AppDataRecor
       case "voting.tally": {
         const votes = byType(records, "voting.vote").map((r) => r.data as { optionId: string });
         out[c.key] = tallyVotes(votes);
+        break;
+      }
+      case "meeting.tally": {
+        const availability = byType(records, "meeting.availability").map((r) => r.data as { optionId: string });
+        out[c.key] = tallyVotes(availability);
+        break;
+      }
+      case "journal.streaks": {
+        const entries = byType(records, "journal.entry").map((r) => r.data as { authorId: string; date: string });
+        const byAuthor = new Map<string, string[]>();
+        for (const e of entries) {
+          const arr = byAuthor.get(e.authorId) ?? [];
+          arr.push(e.date);
+          byAuthor.set(e.authorId, arr);
+        }
+        out[c.key] = Object.fromEntries([...byAuthor.entries()].map(([id, dates]) => [id, computeStreak(dates)]));
+        break;
+      }
+      case "quiz.leaderboard": {
+        const answers = byType(records, "quiz.answer").map((r) => r.data as { playerId: string; correct: boolean; points: number });
+        const board: Record<string, { points: number; correct: number }> = {};
+        for (const a of answers) {
+          const entry = board[a.playerId] ?? { points: 0, correct: 0 };
+          entry.points += a.points ?? 0;
+          if (a.correct) entry.correct += 1;
+          board[a.playerId] = entry;
+        }
+        out[c.key] = board;
         break;
       }
       case "habit.streaks": {

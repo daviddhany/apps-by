@@ -7,6 +7,7 @@ import type {
   ToolDnaMatchResult,
 } from "../../types";
 import type { AIProvider, AIProviderContext } from "../provider";
+import type { PlannerContext, PlannerResult } from "../generativePlanner";
 import { matchToolDna } from "../match";
 import { getToolDna } from "../../tool-dna/registry";
 import { buildSpec, mergeToolIntoSpec } from "../../tool-dna/buildSpec";
@@ -24,6 +25,9 @@ const ICON_BY_SLUG: Record<string, string> = {
   "room-reservation": "sparkles",
   "group-order": "receipt",
   "trip-planner": "car",
+  "meeting-scheduler": "check-square",
+  "trivia-quiz": "trophy",
+  "daily-journal": "sparkles",
 };
 
 const NUMBER_WORDS: Record<string, number> = {
@@ -50,6 +54,28 @@ function extractPeopleCount(text: string): number | undefined {
  */
 export class HeuristicAIProvider implements AIProvider {
   name = "heuristic";
+
+  /** No language model available offline, so this is a light, honest
+   * touch-up rather than a rewrite: fix casing/punctuation, and nudge in
+   * the group language the matcher's keyword scoring responds to when the
+   * draft reads like a solo task rather than something a group needs. */
+  async improveNeed(text: string): Promise<string> {
+    let improved = text.trim().replace(/\s+/g, " ");
+    if (!improved) return improved;
+
+    improved = improved[0].toUpperCase() + improved.slice(1);
+    if (!/[.!?]$/.test(improved)) improved += ".";
+
+    const hasGroupLanguage = /\b(we|us|our|team|friends|group|everyone|together|players|members)\b/i.test(improved);
+    if (!hasGroupLanguage) {
+      // Two independent sentences rather than splicing a lead-in before the
+      // original text, so this reads fine whether the draft was a verb
+      // phrase ("split our trip costs") or a noun phrase ("party planner").
+      improved = `We're a group and need this. ${improved}`;
+    }
+
+    return improved;
+  }
 
   async understandNeed(text: string, _context: AIProviderContext): Promise<NeedClassification> {
     // A single one-off reminder ("remind me to call mom at 6pm") is short and
@@ -134,6 +160,19 @@ export class HeuristicAIProvider implements AIProvider {
 
   async mutateApplication(command: string, spec: MiniAppSpecification, actorRole: Role): Promise<AIActionResult> {
     const text = command.trim();
+
+    // "add <button/field/page/tab/...>" describes a UI control, not a person
+    // to add — never mistake it for "add <name>" below. There's no
+    // custom-button concept in the runtime, so say so plainly instead of
+    // silently creating a bogus participant named e.g. "reset button".
+    const addControlMatch = text.match(/^add\s+(?:an?\s+)?(.+?)\s+(button|field|page|screen|tab|column|section|toggle|link)\b/i);
+    if (addControlMatch) {
+      return {
+        type: "clarify",
+        question:
+          "This app doesn't support custom buttons yet — only its data fields, screens, and rules can be changed. Try something like \"add a phone field\", \"add a page where we vote\", or \"remove the standings screen\".",
+      };
+    }
 
     // "add <name>" -> add to the primary person-like entity present in this spec
     const addPersonMatch = text.match(/^add\s+([a-z][a-z .'-]{1,40})\.?$/i);
@@ -241,6 +280,23 @@ export class HeuristicAIProvider implements AIProvider {
 
   async summarizeApplication(spec: MiniAppSpecification): Promise<string> {
     return `${spec.title}: ${spec.entities.length} data types across ${spec.screens.length} screens.`;
+  }
+
+  /** No LLM available offline, so this can't compose a novel spec from the
+   * primitive registry — it's today's exact selectToolDNA + generateSpecification
+   * behavior, reshaped to PlannerResult, so callers can invoke planApp
+   * uniformly regardless of which provider is active. */
+  async planApp(text: string, _context: PlannerContext): Promise<PlannerResult> {
+    const match = await this.selectToolDNA(text);
+    if (match.decision === "clarify") {
+      return { status: "clarify", question: match.clarifyingQuestion ?? "Could you tell me more about what you need?" };
+    }
+    try {
+      const spec = await this.generateSpecification(text, match);
+      return { status: "ok", spec };
+    } catch (err) {
+      return { status: "clarify", question: err instanceof Error ? err.message : "Could you describe that differently?" };
+    }
   }
 }
 

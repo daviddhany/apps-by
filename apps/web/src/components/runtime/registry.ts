@@ -10,6 +10,11 @@ import { LeaderboardView } from "./screens/LeaderboardView";
 import { VotingView } from "./screens/VotingView";
 import { ProgressView } from "./screens/ProgressView";
 import { CalendarView } from "./screens/CalendarView";
+import { MeetingSchedulerView } from "./screens/MeetingSchedulerView";
+import { TriviaQuizView } from "./screens/TriviaQuizView";
+import { DailyJournalView } from "./screens/DailyJournalView";
+import { PollView } from "./screens/PollView";
+import { StandingsView } from "./screens/StandingsView";
 
 /**
  * Fixed registry the spec's `screens[].component` must resolve through — a
@@ -35,4 +40,9 @@ export const COMPONENT_REGISTRY: Record<ComponentKey, ComponentType<ScreenCompon
   gallery: GenericRecordsView,
   dashboard: DashboardView,
   member_list: MemberListView,
+  meeting_scheduler: MeetingSchedulerView,
+  trivia_quiz: TriviaQuizView,
+  daily_journal: DailyJournalView,
+  poll: PollView,
+  standings: StandingsView,
 };
